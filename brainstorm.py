@@ -27,7 +27,7 @@ DEFAULT_CONF = {
     "summarizer": "b1",
     "rounds": 3,
     "parallel": False,
-    "timeout": 900,
+    "timeout": 1800,          # 中转慢时单次调用可能 5~15 分钟，默认给足
     "materials": "",          # 共享的只读材料目录（你的 idea/资料文件放这里）
 }
 
@@ -97,6 +97,8 @@ def view():
                       "provider": O.slot_provider(p["cli"]),
                       "effort": p.get("effort", ""),
                       "effort_levels": (O.EFFORT.get(p["cli"]) or {}).get("levels", []),
+                      "model": p.get("model", ""),
+                      "model_ok": bool(O.MODEL.get(p["cli"])),
                       "is_summarizer": p["id"] == c["summarizer"]})
     return {"conf": c, "participants": parts, "clis": clis,
             "running": _RUNNING["on"], "state": STATE}
@@ -266,7 +268,7 @@ def _run(idea):
                      O.CLIS.get(p["cli"], {}).get("label", p["cli"]),
                      O.slot_provider(p["cli"])["name"], r), who=p["name"])
                 ok, out = O.call_cli(p["cli"], prompt, timeout=conf.get("timeout", 900), cwd=ws,
-                                     effort=p.get("effort") or None)
+                                     effort=p.get("effort") or None, model=p.get("model") or None)
                 with lock:
                     now[p["name"]] = out if ok else "[失败] " + out
                 with open(os.path.join(rd, "%s.md" % p["name"]), "w", encoding="utf-8") as f:
@@ -292,7 +294,7 @@ def _run(idea):
             emit("assemble", "总结人（%s）正在写第 %d 轮总结…" % (sumr["name"], r))
             ok, sm = O.call_cli(sumr["cli"], SUMMARIZE(r, rounds) % (r, rounds, body) + mat_note,
                                 timeout=conf.get("timeout", 900), cwd=ws_sum,
-                                effort=sumr.get("effort") or None)
+                                effort=sumr.get("effort") or None, model=sumr.get("model") or None)
             with open(os.path.join(rd, "_summary.md"), "w", encoding="utf-8") as f:
                 f.write("# 第 %d 轮总结\n\n" % r + sm)
             emit("summary", "第 %d 轮总结：\n%s" % (r, sm[:800]))
@@ -317,7 +319,7 @@ def _run(idea):
         emit("assemble", "总结人正在产出最终结论…")
         ok, fin = O.call_cli(sumr["cli"], FINAL % (rounds, "\n\n---\n\n".join(allmat)[:60000]) + mat_note,
                              timeout=conf.get("timeout", 900), cwd=ws_fin,
-                             effort=sumr.get("effort") or None)
+                             effort=sumr.get("effort") or None, model=sumr.get("model") or None)
         with open(os.path.join(base, "final.md"), "w", encoding="utf-8") as f:
             f.write(fin)
         emit("final", fin)

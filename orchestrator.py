@@ -24,6 +24,8 @@ KIMI_EXE = r"C:\Users\35632\.kimi-code\bin\kimi.exe"
 TRAE_EXE = r"C:\Users\35632\AppData\Local\trae-cli\bin\traecli.exe"
 QWEN_CMD = r"C:\Users\35632\.local\qwen.cmd"
 DSH_CMD = r"C:\Users\35632\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+DSH_EXE = r"C:\Users\35632\AppData\Local\Programs\DeepSeek Harness\DeepSeek Harness.exe"
+DSH_CLI = r"C:\Users\35632\AppData\Local\Programs\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js"
 
 ROSTER_FILE = os.path.join(HERE, "roster.json")
 PROJECTS_FILE = os.path.join(HERE, "projects.json")
@@ -82,6 +84,18 @@ def save_transcript(proj, run_id, data):
     _save(path, data)
     return path
 
+# 各家 CLI 的"模型"覆盖参数（None = 不可在槽位覆盖）
+MODEL = {
+    "claude": {"flag": "--model"},
+    "codebuddy": {"flag": "--model"},
+    "kimi": {"flag": "--model"},
+    "codex": {"flag": "-m"},
+    "qwen": {"flag": "-m"},
+    "traecli": None,
+    "dsh": None,
+    "stub": None,
+}
+
 # 各家 CLI 的"推理强度"开关：flag=命令行参数，config=配置项覆盖
 EFFORT = {
     "claude": {"mode": "flag", "flag": "--effort",
@@ -112,8 +126,8 @@ CLIS = {
     "qwen": {"label": "Qwen Code", "vendor": "阿里", "plane": None,
              "cmd": [QWEN_CMD, "-p", "{prompt}"], "exe": QWEN_CMD, "note": "需配 API Key"},
     "dsh": {"label": "DeepSeek Harness", "vendor": "DeepSeek", "plane": None,
-            "cmd": ["cmd", "/c", DSH_CMD, "headless", "{prompt}"], "exe": DSH_CMD,
-            "note": "headless 非交互（非 ACP）"},
+            "cmd": [DSH_EXE, "--expose-internals", DSH_CLI, "headless", "{prompt}"], "exe": DSH_EXE,
+            "note": "headless 非交互（非 ACP），直调 exe 避免 cmd 空格坑"},
     "stub": {"label": "桩（本地测试）", "vendor": "—", "plane": None,
              "cmd": ["python", "-u", "-c", "import sys;print('[桩] 收到：'+sys.argv[1][:300])", "{prompt}"],
              "exe": "python", "note": "不调用任何模型，仅验证链路"},
@@ -168,7 +182,8 @@ def get_roster():
 def set_roster(new):
     r = get_roster()
     if isinstance(new, dict):
-        for k in ("orchestrator", "orchestrator_effort", "workers", "workdir", "timeout"):
+        for k in ("orchestrator", "orchestrator_effort", "orchestrator_model",
+                  "workers", "workdir", "timeout"):
             if k in new:
                 r[k] = new[k]
     _save(ROSTER_FILE, r)
@@ -184,10 +199,12 @@ def available_clis():
     for k, v in CLIS.items():
         if _exe_ok(v["exe"]):
             eff = EFFORT.get(k, {"mode": None, "levels": []})
+            mdl = MODEL.get(k)
             out[k] = {"label": v["label"], "vendor": v["vendor"], "note": v["note"],
                       "plane": v["plane"],
                       "effort_levels": eff.get("levels", []),
-                      "effort_ok": eff.get("mode") is not None}
+                      "effort_ok": eff.get("mode") is not None,
+                      "model_ok": bool(mdl)}
     return out
 
 
@@ -220,10 +237,12 @@ def slots_view():
         "orchestrator": {"cli": r["orchestrator"], **CLIS.get(r["orchestrator"], {}),
                          "effort": r.get("orchestrator_effort", ""),
                          "effort_levels": (EFFORT.get(r["orchestrator"]) or {}).get("levels", []),
+                         "model": r.get("orchestrator_model", ""),
                          "provider": slot_provider(r["orchestrator"])},
         "workers": [{"id": w["id"], "name": w["name"], "cli": w["cli"], "enabled": w.get("enabled", True),
                      "effort": w.get("effort", ""),
                      "effort_levels": (EFFORT.get(w["cli"]) or {}).get("levels", []),
+                     "model": w.get("model", ""),
                      "provider": slot_provider(w["cli"]),
                      "label": CLIS.get(w["cli"], {}).get("label", w["cli"])}
                     for w in r["workers"]],
@@ -260,7 +279,19 @@ def events_since(since):
 
 
 # ------------------------------------------------------------------ 调用 CLI
-def call_cli(cli, prompt, timeout=None, cwd=None, effort=None):
+def _dec(b):
+    """解码 CLI 输出：先 UTF-8，失败回退 GBK（中文 Windows 常输出 GBK）。"""
+    if not b:
+        return ""
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return b.decode(enc).strip()
+        except Exception:
+            continue
+    return b.decode("utf-8", "replace").strip()
+
+
+def call_cli(cli, prompt, timeout=None, cwd=None, effort=None, model=None):
     meta = CLIS.get(cli)
     if not meta:
         return False, "未知 CLI"
@@ -269,31 +300,39 @@ def call_cli(cli, prompt, timeout=None, cwd=None, effort=None):
     if not os.path.isdir(work):
         work = os.path.dirname(HERE)
     env = _user_env()
-    if cli == "dsh" and not env.get("DEEPSEEK_API_KEY"):
-        # dsh headless 需要 DeepSeek 官方 key：从 CC Switch 的 DeepSeek 供应商借用
-        try:
-            import apihub
-            for p in apihub.list_providers().get("claude", []):
-                if p["name"] == "DeepSeek":
-                    cfg = apihub._get_provider(p["id"], "claude")["cfg"]
-                    k = (cfg.get("env") or {}).get("ANTHROPIC_AUTH_TOKEN", "")
-                    if k:
-                        env["DEEPSEEK_API_KEY"] = k
-                    break
-        except Exception:
-            pass
+    if cli == "dsh":
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+        if not env.get("DEEPSEEK_API_KEY"):
+            # dsh headless 需要 DeepSeek 官方 key：从 CC Switch 的 DeepSeek 供应商借用
+            try:
+                import apihub
+                for p in apihub.list_providers().get("claude", []):
+                    if p["name"] == "DeepSeek":
+                        cfg = apihub._get_provider(p["id"], "claude")["cfg"]
+                        k = (cfg.get("env") or {}).get("ANTHROPIC_AUTH_TOKEN", "")
+                        if k:
+                            env["DEEPSEEK_API_KEY"] = k
+                        break
+            except Exception:
+                pass
     cmd = [c.replace("{prompt}", prompt) for c in meta["cmd"]]
+    head = [cmd[0]]
+    rest = cmd[1:]
+    mspec = MODEL.get(cli) or {}
+    if model and mspec:
+        head += [mspec["flag"], model]
     spec = EFFORT.get(cli) or {}
     if effort and spec.get("mode") == "flag":
-        cmd = [cmd[0], spec["flag"], effort] + cmd[1:]
+        head += [spec["flag"], effort]
     elif effort and spec.get("mode") == "config":
-        cmd = [cmd[0], "-c", '%s="%s"' % (spec["key"], effort)] + cmd[1:]
+        head += ["-c", '%s="%s"' % (spec["key"], effort)]
+    cmd = head + rest
     t0 = time.time()
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout or roster.get("timeout", 600),
                            cwd=work, env=env, creationflags=CREATE_NO_WINDOW)
-        out = (p.stdout or b"").decode("utf-8", "replace").strip()
-        err = (p.stderr or b"").decode("utf-8", "replace").strip()
+        out = _dec(p.stdout)
+        err = _dec(p.stderr)
         ms = int((time.time() - t0) * 1000)
         if not out:
             return False, (err[:300] or "无输出")
@@ -386,6 +425,7 @@ def _run(task):
                                           ("（强度 %s）" % r.get("orchestrator_effort"))
                                           if r.get("orchestrator_effort") else ""))
     orch_effort = r.get("orchestrator_effort") or None
+    orch_model = r.get("orchestrator_model") or None
 
     if orch == "stub":
         plan = _stub_plan(task, workers)
@@ -393,7 +433,7 @@ def _run(task):
         roster_txt = "\n".join("- %s（%s）" % (w["name"], CLIS.get(w["cli"], {}).get("label", w["cli"]))
                                for w in workers)
         ok, out = call_cli(orch, PLAN_PROMPT.format(roster=roster_txt, task=task), cwd=work,
-                           effort=orch_effort)
+                           effort=orch_effort, model=orch_model)
         transcript["steps"].append({"who": "总控", "cli": orch, "role": "plan",
                                     "prompt": "（拆解）", "output": out})
         if not ok:
@@ -420,7 +460,8 @@ def _run(task):
              who=w["name"])
         prompt = WORKER_PROMPT.format(name=w["name"], orch=CLIS.get(orch, {}).get("label", orch),
                                       subtask=item["subtask"])
-        ok, out = call_cli(w["cli"], prompt, cwd=work, effort=w.get("effort") or None)
+        ok, out = call_cli(w["cli"], prompt, cwd=work, effort=w.get("effort") or None,
+                           model=w.get("model") or None)
         with lock:
             results[w["name"]] = {"ok": ok, "out": out, "subtask": item["subtask"],
                                   "cli": w["cli"], "provider": slot_provider(w["cli"])["name"],
@@ -441,7 +482,7 @@ def _run(task):
         final = "[桩汇总]\n" + body
     else:
         ok, final = call_cli(orch, "你是任务总控。下面是各执行者的结果，请汇总成一份完整交付。\n\n" + body,
-                             cwd=work, effort=orch_effort)
+                             cwd=work, effort=orch_effort, model=orch_model)
         transcript["steps"].append({"who": "总控", "cli": orch, "role": "assemble",
                                     "prompt": "（汇总）", "output": final})
         if not ok:

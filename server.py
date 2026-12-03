@@ -25,6 +25,7 @@ from urllib.parse import urlparse, parse_qs
 BASE = os.path.dirname(os.path.abspath(__file__))
 AGENT_DIR = os.path.dirname(BASE)            # ...\Desktop\agent
 MANUAL_FILE = os.path.join(BASE, "apps_manual.json")
+SITES_FILE = os.path.join(BASE, "sites.json")
 HUB_FILE = os.path.join(BASE, "hub.json")
 INDEX_FILE = os.path.join(BASE, "index.html")
 PORT = 8733
@@ -401,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
                 status[a["id"]] = len(find_pids(a)) > 0
             return self._send(200, {"apps": apps, "folders": build_folders(),
                                     "status": status, "agentDir": AGENT_DIR})
+        if u.path == "/api/sites":
+            return self._send(200, {"sites": load_json(SITES_FILE, [])})
         if u.path == "/api/hub":
             since = int(q.get("since", ["0"])[0])
             return self._send(200, {"messages": hub_read(since)})
@@ -432,6 +435,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, apihub.check_all())
         if u.path == "/api/check":
             return self._send(200, apihub.check_provider(q.get("app", ["claude"])[0], q.get("id", [""])[0]))
+        if u.path == "/api/models":
+            cli = q.get("cli", [""])[0]
+            plane = cli if cli in ("claude", "codex") else None
+            if plane:
+                pid = apihub.current_ids().get(plane, "")
+                r = apihub.check_provider(plane, pid)
+                return self._send(200, {"models": r.get("models_list", []), "free": False})
+            return self._send(200, {"models": [], "free": True})
         if u.path == "/api/cli/status":
             return self._send(200, {"clis": apihub.cli_status()})
         if u.path == "/api/orch/events":
@@ -469,6 +480,33 @@ class Handler(BaseHTTPRequestHandler):
                 subprocess.Popen('explorer.exe "%s"' % path)
                 return self._send(200, {"ok": True, "msg": "已打开目录"})
             return self._send(200, {"ok": False, "msg": "目录不存在"})
+        if u.path == "/api/sites/add":
+            url = (b.get("url") or "").strip()
+            if not url:
+                return self._send(400, {"ok": False, "msg": "网址不能为空"})
+            if not url.lower().startswith(("http://", "https://")):
+                url = "https://" + url
+            sites = load_json(SITES_FILE, [])
+            if any(s.get("url") == url for s in sites):
+                return self._send(200, {"ok": False, "msg": "该网址已存在"})
+            name = (b.get("name") or "").strip() or url.split("//")[-1].split("/")[0]
+            sites.append({"name": name, "url": url})
+            save_json(SITES_FILE, sites)
+            return self._send(200, {"ok": True, "msg": "已添加", "sites": sites})
+        if u.path == "/api/sites/delete":
+            url = (b.get("url") or "").strip()
+            sites = [s for s in load_json(SITES_FILE, []) if s.get("url") != url]
+            save_json(SITES_FILE, sites)
+            return self._send(200, {"ok": True, "msg": "已删除", "sites": sites})
+        if u.path == "/api/openurl":
+            url = (b.get("url") or "").strip()
+            if not url:
+                return self._send(400, {"ok": False, "msg": "网址为空"})
+            try:
+                os.startfile(url)
+                return self._send(200, {"ok": True, "msg": "已用默认浏览器打开"})
+            except Exception as e:
+                return self._send(200, {"ok": False, "msg": "打开失败：%s" % e})
         if u.path == "/api/hub":
             if not (b.get("text") or "").strip():
                 return self._send(400, {"ok": False, "msg": "消息为空"})

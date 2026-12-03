@@ -11,6 +11,12 @@
 - 自动扫描 `agent` 快捷方式文件夹，反解真实 exe 路径
 - 一键打开 / 关闭 / 查看运行状态 / 打开工作目录
 - 关闭为强杀进程树；打开时自动复原**真实用户环境**（避免被宿主改写 USERPROFILE/APPDATA 导致应用建出空档案）
+- 支持 **MSIX / 微软商店应用**（如 Claude Desktop、ChatGPT）：快捷方式指向 `explorer.exe shell:AppsFolder\<AppID>` 即可
+
+### 1.1 常用网站
+- 应用卡片下方的独立版块，点名字用默认浏览器打开、点 × 删除
+- 输入名称（可留空）+ 网址即可添加，自动补 `https://` 并去重
+- 数据保存在 `sites.json`（已 gitignore，不入库）
 
 ### 2. API 中台（兼容 CC Switch）
 - 直接读写 CC Switch（SQLite）的供应商库：**新增 / 编辑 / 删除 / 切换**，效果与 CC Switch 一致
@@ -30,8 +36,8 @@
 
 **合作模式**：总控 agent 拆解任务 → 并行/串行分发到各执行槽（CLI）→ 汇总
 - 每个槽位显示**实际在用的 API 供应商**（claude/codex 系直接读 CC Switch 当前供应商）
+- 每个槽位可配 **思考强度**（claude/codebuddy `--effort`，codex `model_reasoning_effort`）与 **模型**（自动检测该供应商 `/v1/models` 列表，用 `--model`/`-m` 覆盖）
 - 项目制：每个项目独立工作空间，每次编排完整留痕（`runs/<项目>/<时间戳>.json`）
-- 每个槽位可配**思考强度**（claude/codebuddy 有 `--effort`，codex 用 `model_reasoning_effort`）
 
 **头脑风暴模式**：多 agent 对抗式收敛
 - N 位参与者（2–6）× N 轮，每轮：独立提案 → 中立评审+自改 → 收敛

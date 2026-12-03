@@ -130,6 +130,17 @@
          border-radius:11px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:99}
   .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
   .hint{font-size:11.5px;color:var(--dim2);margin-top:10px;line-height:1.7}
+  /* 常用网站 */
+  .siteadd{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .siteadd input{background:#0f121a;border:1px solid var(--line);border-radius:9px;color:var(--txt);
+                 padding:8px 11px;font:inherit;font-size:12.5px;outline:none}
+  .siteadd input:focus{border-color:#3a4560}
+  #site-name{flex:0 0 180px}
+  #site-url{flex:1;min-width:220px}
+  .sitelink{display:flex;align-items:center;gap:8px}
+  .sitelink span{cursor:pointer}
+  .sitelink .x{color:var(--dim2);cursor:pointer;font-weight:400;padding:0 2px}
+  .sitelink .x:hover{color:#ffb4b4}
   /* API 中台 */
   .apihead{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
   .checkwrap{background:var(--panel);border:1px solid var(--line);border-radius:12px;
@@ -215,6 +226,13 @@
 
   <div id="view-apps">
     <div class="grid" id="grid"></div>
+    <div class="sec-title">常用网站</div>
+    <div class="chips" id="sites"></div>
+    <div class="siteadd">
+      <input id="site-name" placeholder="名称（可留空，自动取域名）">
+      <input id="site-url" placeholder="网址，例如 https://www.f-api.site/keys">
+      <button class="mini" id="site-add">添加</button>
+    </div>
     <div class="sec-title">目录入口</div>
     <div class="chips" id="folders"></div>
     <div class="hint">状态每 8 秒自动刷新；「目录」打开该应用的工作目录。<br>
@@ -246,6 +264,9 @@
           <select id="o-cli" class="osel"></select>
           <span class="efflab">思考强度</span>
           <select id="o-effort" class="osel" style="min-width:96px"></select>
+          <span class="efflab">模型</span>
+          <input id="o-model" class="osel" list="dl-o" placeholder="跟随供应商配置" style="min-width:150px">
+          <datalist id="dl-o"></datalist>
           <div class="provline" id="o-prov"></div>
         </div>
         <div class="oarrow">▼ 分发</div>
@@ -431,8 +452,35 @@ async function load(){
   }
 }
 
-async function doLaunch(id){const r=await api('/api/launch',{id});toast(r.msg||'已打开');setTimeout(load,1600);}
-async function doKill(id){const r=await api('/api/kill',{id});toast(r.msg||'已关闭');setTimeout(load,900);}
+/* ---------------- 常用网站 ---------------- */
+async function loadSites(){
+  let d; try{ d=await api('/api/sites'); }catch(e){ return; }
+  const box=$('sites'); box.innerHTML='';
+  const list=d.sites||[];
+  if(!list.length){ box.innerHTML='<span style="color:var(--dim2);font-size:12px">还没有网站，下面添加一个</span>'; return; }
+  for(const s of list){
+    const el=document.createElement('div'); el.className='chip sitelink'; el.title=s.url;
+    el.innerHTML='<span></span><b class="x">×</b>';
+    el.querySelector('span').textContent=s.name;
+    el.querySelector('span').onclick=async()=>{
+      const r=await api('/api/openurl',{url:s.url}); toast(r.msg||'');
+    };
+    el.querySelector('.x').onclick=async(ev)=>{
+      ev.stopPropagation();
+      const r=await api('/api/sites/delete',{url:s.url}); toast(r.msg||''); loadSites();
+    };
+    box.appendChild(el);
+  }
+}
+async function addSite(){
+  const url=$('site-url').value.trim();
+  if(!url){ toast('请填网址'); return; }
+  const r=await api('/api/sites/add',{name:$('site-name').value.trim(),url:url});
+  toast(r.msg||'');
+  if(r.ok){ $('site-name').value=''; $('site-url').value=''; loadSites(); }
+}
+
+async function doLaunch(id){const r=await api('/api/launch',{id});toast(r.msg||'已打开');setTimeout(load,1600);}async function doKill(id){const r=await api('/api/kill',{id});toast(r.msg||'已关闭');setTimeout(load,900);}
 async function doDir(id){const r=await api('/api/openfolder',{id});toast(r.msg||'');}
 async function openFolder(path){const r=await api('/api/openfolder',{path});toast(r.msg||'');}
 
@@ -465,6 +513,16 @@ function fillEffort(sel, levels, cur){
   }
   sel.disabled = levels.length===0;
 }
+async function loadModel(el, dl, cli, cur){
+  dl.innerHTML='';
+  let d;
+  try{ d=await api('/api/models?cli='+encodeURIComponent(cli)); }catch(e){ d={models:[],free:true}; }
+  for(const m of (d.models||[]).slice(0,100)){
+    const o=document.createElement('option'); o.value=m; dl.appendChild(o);
+  }
+  el.value=cur||'';
+  el.placeholder=d.free?'填模型名（留空=跟随 CLI 配置）':'供应商自动检测，留空=跟随配置';
+}
 function renderProv(el,p){
   p=p||{};
   el.innerHTML=' 用 <b>'+escHtml(p.name||'—')+'</b> '+
@@ -492,6 +550,8 @@ async function loadOrch(){
   const oe=$('o-effort');
   fillEffort(oe, d.orchestrator.effort_levels, d.orchestrator.effort);
   oe.onchange=()=>saveRoster({orchestrator_effort:oe.value});
+  loadModel($('o-model'), $('dl-o'), d.orchestrator.cli, d.orchestrator.model);
+  $('o-model').onchange=()=>saveRoster({orchestrator_model:$('o-model').value.trim()});
   renderProv($('o-prov'), d.orchestrator.provider);
   const box=$('orch-slots'); box.innerHTML='';
   for(const w of d.workers){
@@ -500,6 +560,7 @@ async function loadOrch(){
       '</div><div style="min-width:0;flex:1"><div class="nm">'+escHtml(w.name)+'</div>'+
       '<select class="osel w-cli" style="width:100%;margin-top:6px"></select></div></div>'+
       '<div class="effrow"><span class="efflab">思考强度</span><select class="osel w-eff"></select></div>'+
+      '<div class="effrow"><span class="efflab">模型</span><input class="osel w-model" list="" placeholder="跟随供应商"><datalist></datalist></div>'+
       '<div class="provline" style="margin-top:8px"></div>'+
       '<div class="acts"><button class="w-tog">'+(w.enabled?'停用':'启用')+'</button></div>';
     const s=c.querySelector('.w-cli');
@@ -509,10 +570,14 @@ async function loadOrch(){
       if(k===w.cli)o.selected=true; s.appendChild(o);
     }
     s.onchange=()=>saveRoster({workers:ORCH.workers.map(x=>x.id===w.id?Object.assign({},x,{cli:s.value}):x)});
-    renderProv(c.querySelector('.provline'), w.provider);
     const eff=c.querySelector('.w-eff');
     fillEffort(eff, w.effort_levels, w.effort);
     eff.onchange=()=>saveRoster({workers:ORCH.workers.map(x=>x.id===w.id?Object.assign({},x,{effort:eff.value}):x)});
+    const mdl=c.querySelector('.w-model'), dl=c.querySelector('.w-model + datalist');
+    mdl.setAttribute('list','dl-'+w.id); dl.id='dl-'+w.id;
+    loadModel(mdl, dl, w.cli, w.model);
+    mdl.onchange=()=>saveRoster({workers:ORCH.workers.map(x=>x.id===w.id?Object.assign({},x,{model:mdl.value.trim()}):x)});
+    const origClis=s.onchange; s.onchange=()=>{ origClis(); loadModel(mdl, dl, s.value, ''); };
     c.querySelector('.w-tog').onclick=()=>saveRoster(
       {workers:ORCH.workers.map(x=>x.id===w.id?Object.assign({},x,{enabled:!x.enabled}):x)});
     box.appendChild(c);
@@ -793,6 +858,7 @@ async function loadBS(){
       (p.is_summarizer?' <span class="tagcur">总结人</span>':'')+'</div>'+
       '<select class="osel w-cli" style="width:100%;margin-top:6px"></select></div></div>'+
       '<div class="effrow"><span class="efflab">思考强度</span><select class="osel w-eff"></select></div>'+
+      '<div class="effrow"><span class="efflab">模型</span><input class="osel w-model" list="" placeholder="跟随供应商"><datalist></datalist></div>'+
       '<div class="provline" style="margin-top:8px"></div>'+
       '<div class="acts"><button class="bs-star">'+(p.is_summarizer?'取消总结人':'设为总结人')+'</button></div>';
     const s=c.querySelector('.w-cli');
@@ -805,6 +871,11 @@ async function loadBS(){
     const ef=c.querySelector('.w-eff');
     fillEffort(ef, p.effort_levels, p.effort);
     ef.onchange=()=>saveBS({participants:BS.participants.map(x=>x.id===p.id?Object.assign({},x,{effort:ef.value}):x)});
+    const mdl=c.querySelector('.w-model'), dl=c.querySelector('.w-model + datalist');
+    mdl.setAttribute('list','dl-'+p.id); dl.id='dl-'+p.id;
+    loadModel(mdl, dl, p.cli, p.model);
+    mdl.onchange=()=>saveBS({participants:BS.participants.map(x=>x.id===p.id?Object.assign({},x,{model:mdl.value.trim()}):x)});
+    const oc=s.onchange; s.onchange=()=>{ oc(); loadModel(mdl, dl, s.value, ''); };
     renderProv(c.querySelector('.provline'), p.provider);
     c.querySelector('.bs-star').onclick=()=>saveBS({summarizer:p.id});
     box.appendChild(c);
@@ -901,6 +972,9 @@ function renderCurl(){
 }
 
 $('btn-refresh').onclick=load;
+$('site-add').onclick=addSite;
+$('site-url').addEventListener('keydown',e=>{if(e.key==='Enter')addSite();});
+$('site-name').addEventListener('keydown',e=>{if(e.key==='Enter')addSite();});
 $('btn-send').onclick=sendHub;
 $('btn-clear').onclick=clearHub;
 $('hubtext').addEventListener('keydown',e=>{if(e.key==='Enter')sendHub();});
@@ -929,7 +1003,7 @@ $('msave').onclick=saveProvider;
 $('mdelete').onclick=confirmDelete;
 $('modal').addEventListener('click',e=>{if(e.target===$('modal'))$('modal').classList.remove('on');});
 
-load();renderWho();renderCurl();
+load();renderWho();renderCurl();loadSites();
 setInterval(()=>{if($('view-apps').style.display!=='none')load();},8000);
 setInterval(()=>{if($('view-hub').style.display!=='none')pollHub(false);},2500);
 </script>

@@ -15,6 +15,11 @@
       "killTitle": "claude",
       "note": "命令行工具，关闭会结束当前 claude 会话窗口"
     },
+    "Claude Desktop": {
+      "process": "Claude",
+      "killTitle": "",
+      "note": "微软商店/MSIX 应用，通过 shell:AppsFolder 启动，按进程名 Claude 关闭"
+    },
     "Kimi Code": {
       "process": "",
       "killTitle": "Kimi",

@@ -682,7 +682,8 @@ def check_provider(app, pid):
         return {"ok": True, "reachable": None, "msg": "该供应商为官方登录方式，无 base_url，无法探测",
                 "balance": None}
     base = base.rstrip("/")
-    out = {"ok": True, "base": base, "model": model, "models": None, "balance": None}
+    out = {"ok": True, "base": base, "model": model, "models": None, "balance": None,
+           "models_list": []}
 
     # 1) 探活：优先 GET /v1/models（免费）。逐个试，取第一个 200；都不行就留最有用的一条
     cands = [base + "/v1/models"]
@@ -696,6 +697,14 @@ def check_provider(app, pid):
             continue
         item = {"url": url, "http": code, "ok": 200 <= code < 300,
                 "snippet": re.sub(r"\s+", " ", body)[:120]}
+        if item["ok"]:
+            try:
+                j = json.loads(body)
+                if isinstance(j.get("data"), list):
+                    out["models_list"] = [m.get("id") for m in j["data"]
+                                          if isinstance(m, dict) and m.get("id")][:80]
+            except Exception:
+                pass
         if item["ok"]:
             out["models"] = item
             break
